@@ -63,14 +63,28 @@ const todosGastos = () => S.gastos.concat(S.priv);
 
 // ---------- cálculos ----------
 // Qué se debe por cada gasto pendiente de cobrar
+// Compras a meses: se cobra solo lo que ya tocó pagar (hasta el próximo pago de la tarjeta), no el total
+function cuotasACobrar(g){
+  const t=tarjeta(g.tarjeta); if(!t || g.metodo!=='tarjeta' || !(+g.msi>1)) return null;
+  const cs=cargos(g,t), hechas=+g.cobradas||0;
+  const prox=cs.find(c=>c.pago>=hoy()); const limite=prox?prox.pago:cs[cs.length-1].pago;
+  const due=cs.filter((c,i)=>i>=hechas && c.pago<=limite);
+  const rest=cs.filter((c,i)=>i>=hechas && c.pago>limite);
+  return {due, n:cs.length, hasta: hechas+due.length, restante:r2(rest.reduce((s,c)=>s+c.monto,0))};
+}
+function notaCuotas(q){ if(!q||!q.due.length) return ''; const a=q.due[0].k, b=q.due[q.due.length-1].k; return (a===b?'mensualidad '+a:'mensualidades '+a+' a '+b)+' de '+q.n; }
 function deudasDe(g){
   if(g.fondo==='personal' || g.metodo==='fondo' || g.cobro!=='pendiente') return [];
   const f=fondo(g.fondo);
-  if(f.tipo==='bolsa') return [{de:'fondo:'+f.key, a:g.pago, monto:+g.monto, g}];
+  const q=cuotasACobrar(g); const base = q ? r2(q.due.reduce((s,c)=>s+c.monto,0)) : +g.monto;
+  if(!(base>0)) return [];
+  const extra={nota:notaCuotas(q), q};
+  if(f.tipo==='bolsa') return [Object.assign({de:'fondo:'+f.key, a:g.pago, monto:base, g, pct:100, restante:q?q.restante:0},extra)];
   const rep=f.reparto||{}; const out=[];
-  cfg().miembros.forEach(m=>{ if(m.key!==g.pago){ const p=+rep[m.key]||0; if(p>0) out.push({de:m.key,a:g.pago,monto:r2(g.monto*p/100),g}); }});
+  cfg().miembros.forEach(m=>{ if(m.key!==g.pago){ const p=+rep[m.key]||0; if(p>0) out.push(Object.assign({de:m.key,a:g.pago,monto:r2(base*p/100),g,pct:p,restante:q?r2(q.restante*p/100):0},extra)); }});
   return out;
 }
+function marcarCobrado(g){ const q=cuotasACobrar(g); if(q && q.hasta<q.n){ g.cobradas=q.hasta; } else { g.cobro='cobrado'; if(q) g.cobradas=q.n; } }
 function pendientes(){ return S.gastos.flatMap(deudasDe); }
 function saldoFondo(f){
   const ap=S.aport.filter(a=>a.fondo===f.key).reduce((s,a)=>s+(+a.monto||0),0);
@@ -149,11 +163,11 @@ function vResumen(){
   const delMes=S.gastos.filter(g=>{const d=parse(g.fecha);return d.getMonth()===mes&&d.getFullYear()===anio;});
   const porFondo={}; delMes.forEach(g=>porFondo[g.fondo]=(porFondo[g.fondo]||0)+(+g.monto||0));
   const totMes=delMes.reduce((s,g)=>s+(+g.monto||0),0);
-  let h='';
+  let h='<div class="chips"><button type="button" class="primary" id="qAdd">+ Agregar gasto</button><button type="button" id="qBk">Respaldar</button></div>';
   h+='<section class="section"><div class="sec-head"><h2>Pendiente de cobrar</h2><span class="sub num">'+money(totalPend)+'</span></div><div class="list">';
   if(!deu.length) h+='<div class="empty">Nadie le debe a nadie. Cuando alguien pague un gasto compartido con su dinero o su tarjeta, aparecerá aquí.</div>';
   deu.forEach(d=>{
-    h+='<div class="row"><div class="main"><div class="t">'+esc(miembro(d.a))+' cobra a '+esc(nomDe(d.de))+'</div><div class="m">'+d.items.map(i=>esc(i.g.concepto)+' '+money(i.monto)).join(' · ')+'</div></div><div class="amt" style="color:var(--warn)">'+money(d.monto)+'</div></div>';
+    h+='<div class="row"><div class="main"><div class="t">'+esc(miembro(d.a))+' cobra a '+esc(nomDe(d.de))+'</div><div class="m">'+d.items.map(i=>esc(i.g.concepto)+(i.nota?' ('+esc(i.nota)+')':'')+' '+money(i.monto)).join(' · ')+'</div></div><div class="amt" style="color:var(--warn)">'+money(d.monto)+'</div></div>';
   });
   h+='</div>'+(deu.length?'<div class="sub">Abre un gasto en la pestaña Gastos y márcalo como cobrado cuando te paguen.</div>':'')+'</section>';
 
@@ -250,6 +264,8 @@ function vFondos(){
 function bindView(){
   view.querySelectorAll('[data-yo]').forEach(b=>b.onclick=()=>guardarYo(b.dataset.yo));
   const bk=$('#bkNow',view); if(bk) bk.onclick=respaldar;
+  const qa=$('#qAdd',view); if(qa) qa.onclick=()=>formGasto();
+  const qb=$('#qBk',view); if(qb) qb.onclick=respaldar;
   const bk2=$('#bkSave',view); if(bk2) bk2.onclick=respaldar;
   const rs=$('#bkLoad',view); if(rs) rs.onclick=()=>pedirArchivo();
   view.querySelectorAll('[data-filtro]').forEach(b=>b.onclick=()=>{S.filtro=b.dataset.filtro;render();});
@@ -295,7 +311,7 @@ function formGasto(g){
     '<div class="field"><label for="g-metodo">¿Con qué pagó?</label><select id="g-metodo"><option value="efectivo">Su dinero (efectivo o débito)</option><option value="tarjeta">Tarjeta de crédito</option><option value="fondo">Dinero del fondo</option></select></div>'+
     '<div class="grid2" id="g-tbox"><div class="field"><label for="g-tarjeta">Tarjeta</label><select id="g-tarjeta">'+topts+'</select></div>'+
     '<div class="field"><label for="g-msi">Meses sin intereses</label><select id="g-msi">'+[1,3,6,9,12,18,24].map(n=>'<option value="'+n+'"'+(+g.msi===n?' selected':'')+'>'+(n===1?'Una sola exhibición':n+' MSI')+'</option>').join('')+'</select></div></div>'+
-    '<div class="field" id="g-cbox"><label for="g-cobro">Cobro</label><select id="g-cobro"><option value="pendiente">Pendiente de cobrar</option><option value="cobrado">Ya se cobró</option><option value="na">No hay que cobrar</option></select></div>'+
+    '<div class="grid2" id="g-cbox"><div class="field"><label for="g-cobro">Cobro</label><select id="g-cobro"><option value="pendiente">Pendiente de cobrar</option><option value="cobrado">Ya se cobró todo</option><option value="na">No hay que cobrar</option></select></div><div class="field" id="g-cnbox"><label for="g-cn">Mensualidades ya cobradas</label><input id="g-cn" type="number" min="0" step="1" value="'+esc(+g.cobradas||0)+'"></div></div>'+
     '<div class="hint" id="g-hint"></div>'+
     '<div class="chips" style="justify-content:space-between"><div class="chips">'+(nuevo?'':'<button type="button" class="danger" id="g-del">Borrar</button>')+'</div><button type="button" class="primary" id="g-save">Guardar</button></div>',
     sh=>{
@@ -304,6 +320,7 @@ function formGasto(g){
         const met=$('#g-metodo',sh).value, fk=$('#g-fondo',sh).value, tid=$('#g-tarjeta',sh).value;
         $('#g-tbox',sh).hidden = met!=='tarjeta';
         $('#g-cbox',sh).hidden = met==='fondo' || fk==='personal';
+        $('#g-cnbox',sh).hidden = !(met==='tarjeta' && (+$('#g-msi',sh).value||1)>1);
         const t=tarjeta(tid), m=+$('#g-monto',sh).value||0, fe=$('#g-fecha',sh).value, n=+$('#g-msi',sh).value||1;
         let txt='';
         if(fk==='personal') txt='Privado: solo lo verás tú y no entra al balance.';
@@ -320,7 +337,7 @@ function formGasto(g){
       $('#x',sh).onclick=closeSheet;
       $('#g-save',sh).onclick=async()=>{
         const d={fecha:$('#g-fecha',sh).value, monto:r2(+$('#g-monto',sh).value||0), concepto:$('#g-concepto',sh).value.trim(), lugar:$('#g-lugar',sh).value.trim(),
-          fondo:$('#g-fondo',sh).value, pago:$('#g-pago',sh).value, metodo:$('#g-metodo',sh).value, tarjeta:'', msi:1, cobro:$('#g-cobro',sh).value, creado:g.creado||Date.now()};
+          fondo:$('#g-fondo',sh).value, pago:$('#g-pago',sh).value, metodo:$('#g-metodo',sh).value, tarjeta:'', msi:1, cobro:$('#g-cobro',sh).value, cobradas:Math.max(0,parseInt($('#g-cn',sh).value)||0), creado:g.creado||Date.now()};
         if(d.metodo==='tarjeta'){ d.tarjeta=$('#g-tarjeta',sh).value; d.msi=+$('#g-msi',sh).value||1; if(!d.tarjeta) return toast('Elige la tarjeta'); }
         if(d.metodo==='fondo'||d.fondo==='personal') d.cobro='na';
         if(!(d.monto>0)) return toast('Escribe el monto'); if(!d.fecha) return toast('Elige la fecha'); if(!d.concepto) return toast('Escribe el concepto');
@@ -516,7 +533,7 @@ function abrirBalance(){
       const bs=base(); const fks=[...new Set(bs.map(d=>d.g.fondo))];
       $('#b-fon',sh).innerHTML=fks.length?fks.map(k=>'<button type="button" class="chip" data-f="'+esc(k)+'" aria-pressed="'+(!st.fondos||st.fondos.has(k))+'">'+esc(fondo(k).nombre)+'</button>').join(''):'<span class="sub">Sin gastos en este periodo</span>';
       $('#b-items',sh).innerHTML=bs.length?bs.filter(d=>!st.fondos||st.fondos.has(d.g.fondo)).sort((a,b)=>a.g.fecha.localeCompare(b.g.fecha)).map(d=>{ const k=d.g.id+'>'+d.de, on=!st.quitar.has(k);
-        return '<div class="row" data-k="'+esc(k)+'" role="button" tabindex="0" style="opacity:'+(on?1:.45)+'"><div class="main"><div class="t">'+(on?'✓ ':'')+esc(d.g.concepto)+'</div><div class="m"><span>'+fd(d.g.fecha)+'</span><span>'+esc(fondo(d.g.fondo).nombre)+'</span>'+(st.para==='todos'?'<span>'+esc(destinoNombre(d.de))+'</span>':'')+'</div></div><div class="amt">'+money(d.monto)+'</div></div>'; }).join(''):'<div class="empty">Nada pendiente con estos filtros.</div>';
+        return '<div class="row" data-k="'+esc(k)+'" role="button" tabindex="0" style="opacity:'+(on?1:.45)+'"><div class="main"><div class="t">'+(on?'✓ ':'')+esc(d.g.concepto)+(d.nota?' <span class="sub">· '+esc(d.nota)+'</span>':'')+'</div><div class="m"><span>'+fd(d.g.fecha)+'</span><span>'+esc(fondo(d.g.fondo).nombre)+'</span>'+(st.para==='todos'?'<span>'+esc(destinoNombre(d.de))+'</span>':'')+'</div></div><div class="amt">'+money(d.monto)+'</div></div>'; }).join(''):'<div class="empty">Nada pendiente con estos filtros.</div>';
       if(!editado) $('#b-t',sh).value=texto();
       $('#b-wa',sh).href='https://wa.me/?text='+encodeURIComponent($('#b-t',sh).value);
       sh.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{ st.para=b.dataset.p; st.fondos=null; st.quitar.clear(); editado=false; draw(); });
@@ -534,7 +551,7 @@ function abrirBalance(){
       ks.forEach(k=>{
         const g=grupos[k].sort((a,b)=>a.g.fecha.localeCompare(b.g.fecha));
         if(st.para==='todos'){ L.push(''); L.push('*'+destinoNombre(k)+'*'); } else L.push('');
-        g.forEach(d=>{ const f=fondo(d.g.fondo); const parte = f.tipo==='reparto' && d.monto < d.g.monto ? ' (tu parte de '+money(d.g.monto)+')' : ''; L.push('• '+fd(d.g.fecha)+' · '+d.g.concepto+': '+money(d.monto)+parte); });
+        g.forEach(d=>{ const f=fondo(d.g.fondo); const parte = d.pct<100 ? ' (tu parte, '+d.pct+'%)' : ''; L.push('• '+fd(d.g.fecha)+' · '+d.g.concepto+(d.nota?' ('+d.nota+')':'')+': '+money(d.monto)+parte+(d.restante>0?' · restan '+money(d.restante):'')); });
         L.push('Total: '+money(g.reduce((s,d)=>s+d.monto,0)));
       });
       if(ks.length>1){ L.push(''); L.push('Total general: '+money(ds.reduce((s,d)=>s+d.monto,0))); }
@@ -547,7 +564,7 @@ function abrirBalance(){
     $('#b-t',sh).oninput=()=>{ editado=true; $('#b-wa',sh).href='https://wa.me/?text='+encodeURIComponent($('#b-t',sh).value); };
     $('#b-c',sh).onclick=()=>{ const t=$('#b-t',sh).value; (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Copiado')).catch(()=>{ $('#b-t',sh).select(); toast('Selecciona y copia el texto'); }); };
     let armed=false; $('#b-cob',sh).onclick=()=>{ const ds=elegidos(); if(!ds.length) return; if(!armed){ armed=true; $('#b-cob',sh).textContent='Toca otra vez: marcar '+ds.length+' como cobrados'; return; }
-      const ids=new Set(ds.map(d=>d.g.id)); D.gastos.forEach(g=>{ if(ids.has(g.id)) g.cobro='cobrado'; }); persist(); closeSheet(); toast('Marcados como cobrados'); };
+      const ids=new Set(ds.map(d=>d.g.id)); D.gastos.forEach(g=>{ if(ids.has(g.id)) marcarCobrado(g); }); persist(); closeSheet(); toast('Marcados como cobrados'); };
     draw();
   });
 }
