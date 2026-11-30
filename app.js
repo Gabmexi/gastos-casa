@@ -1,15 +1,19 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut,
-  signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, updateProfile } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, updateDoc, deleteDoc, getDoc,
-  collection, onSnapshot, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { firebaseConfig } from "./config.js";
-
-const fbApp = initializeApp(firebaseConfig);
-const auth = getAuth(fbApp);
-auth.languageCode = 'es';
-const fs = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
-
+// Gastos de Casa · versión local: todos los datos viven en este celular (localStorage) y se respaldan a un archivo.
+(function(){
+"use strict";
+const KEY='gastos-casa-datos';
+let D=null; try{ D=JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ D=null; }
+function persist(){
+  try{ localStorage.setItem(KEY, JSON.stringify(D,(k,v)=>k.startsWith('_')?undefined:v)); }
+  catch(e){ toast('No se pudo guardar en el celular'); }
+  sync();
+}
+function sync(){
+  S.cfg={miembros:D.miembros,fondos:D.fondos}; S.yo=D.yo; S.tarjetas=D.tarjetas;
+  S.gastos=D.gastos.filter(g=>g.fondo!=='personal');
+  S.priv=D.gastos.filter(g=>g.fondo==='personal').map(g=>Object.assign({},g,{_priv:true}));
+  S.aport=D.aportaciones; S.estados=D.estados; render();
+}
 // ---------- utilidades ----------
 const $ = (s,el=document)=>el.querySelector(s);
 const fmt = new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
@@ -41,17 +45,18 @@ function cargos(g, t){
 }
 
 // ---------- estado ----------
-const S = { hogar:null, hogarId:null, tarjetas:[], gastos:[], aport:[], estados:{}, priv:[], perfil:null, uid:null, yo:null, tab:'resumen', filtro:'todos', loaded:{}, visto:0 };
+const S = { cfg:null, tarjetas:[], gastos:[], aport:[], estados:{}, priv:[], yo:null, tab:'resumen', filtro:'todos', loaded:{gastos:true,cfg:true} };
 
-const DEFAULT_FONDOS = [
-  {key:'casa',nombre:'Gasto de casa',tipo:'bolsa',quincenal:{},reparto:{}},
-  {key:'ninos',nombre:'Niños',tipo:'bolsa',quincenal:{},reparto:{}},
-  {key:'basquet',nombre:'Básquetbol',tipo:'reparto',quincenal:{},reparto:{}}
-];
-const cfg = () => { const h=S.hogar||{miembros:[],nombres:{},fondos:DEFAULT_FONDOS}; return { miembros:(h.miembros||[]).map(u=>({key:u,nombre:(h.nombres||{})[u]||'Sin nombre'})), fondos:h.fondos||[] }; };
-// porcentaje de cada quien en un fondo de reparto; si falta alguien, se reparte lo que queda en partes iguales
-function share(f,k){ const r=f.reparto||{}, ms=cfg().miembros.map(m=>m.key); if(r[k]!=null&&r[k]!=='') return +r[k]; const def=ms.filter(x=>r[x]!=null&&r[x]!==''); const rest=Math.max(0,100-def.reduce((s,x)=>s+(+r[x]||0),0)); const miss=ms.length-def.length; return miss?rest/miss:0; }
-const miembro = k => (cfg().miembros.find(m=>m.key===k)||{nombre:'…'}).nombre;
+const DEFAULT_CFG = {
+  miembros:[{key:'p1',nombre:'Yo'},{key:'esposa',nombre:'Esposa'}],
+  fondos:[
+    {key:'casa',nombre:'Gasto de casa',tipo:'bolsa',quincenal:{p1:0,esposa:0}},
+    {key:'ninos',nombre:'Niños',tipo:'bolsa',quincenal:{p1:0,esposa:0}},
+    {key:'basquet',nombre:'Básquetbol',tipo:'reparto',reparto:{p1:50,esposa:50}}
+  ]
+};
+const cfg = () => S.cfg || DEFAULT_CFG;
+const miembro = k => (cfg().miembros.find(m=>m.key===k)||{nombre:k||'—'}).nombre;
 const fondo = k => k==='personal' ? {key:'personal',nombre:'Personal',tipo:'personal'} : (cfg().fondos.find(f=>f.key===k)||{key:k,nombre:k||'Sin fondo',tipo:'reparto',reparto:{}});
 const tarjeta = id => S.tarjetas.find(t=>t.id===id);
 const todosGastos = () => S.gastos.concat(S.priv);
@@ -62,8 +67,8 @@ function deudasDe(g){
   if(g.fondo==='personal' || g.metodo==='fondo' || g.cobro!=='pendiente') return [];
   const f=fondo(g.fondo);
   if(f.tipo==='bolsa') return [{de:'fondo:'+f.key, a:g.pago, monto:+g.monto, g}];
-  const out=[];
-  cfg().miembros.forEach(m=>{ if(m.key!==g.pago){ const p=share(f,m.key); if(p>0) out.push({de:m.key,a:g.pago,monto:r2(g.monto*p/100),g}); }});
+  const rep=f.reparto||{}; const out=[];
+  cfg().miembros.forEach(m=>{ if(m.key!==g.pago){ const p=+rep[m.key]||0; if(p>0) out.push({de:m.key,a:g.pago,monto:r2(g.monto*p/100),g}); }});
   return out;
 }
 function pendientes(){ return S.gastos.flatMap(deudasDe); }
@@ -91,15 +96,17 @@ function deudaMSI(g){
 const view = $('#view');
 function render(){
   document.querySelectorAll('nav.tabs button').forEach(b=>b.setAttribute('aria-current', b.dataset.tab===S.tab?'page':'false'));
-  $('#whoLine').textContent = 'Hola, '+miembro(S.yo)+(cfg().miembros.length<2?' · invita a tu pareja en Fondos':'');
-  const nuevos=nuevosGastos().length; $('#newBadge').innerHTML = nuevos?'<span class="badge">'+nuevos+'</span>':'';
+  const yoTxt = 'Celular de <b>'+esc(miembro(S.yo))+'</b> · <a href="#" id="cambiaYo" style="color:var(--accent)">cambiar</a>';
+  $('#whoLine').innerHTML = yoTxt;
+  const cy=$('#cambiaYo'); if(cy) cy.onclick=e=>{e.preventDefault(); elegirYo();};
   let h='';
-  if(!S.loaded.gastos){ h='<div class="notice n-info">Cargando tus datos…</div>'; }
+  if(!S.loaded.cfg && !S.loaded.gastos){ h='<div class="notice n-info">Conectando con la base de datos…</div>'; }
   else if(S.tab==='resumen') h=vResumen();
   else if(S.tab==='gastos') h=vGastos();
   else if(S.tab==='tarjetas') h=vTarjetas();
   else h=vFondos();
-  if(S.offline) h='<div class="notice n-warn">Sin conexión. Lo que ves puede no estar al día; los cambios se guardan al volver la señal.</div>'+h;
+  if(false) h='<div class="notice n-warn"><b>¿Quién eres?</b> Elige tu nombre una vez en este dispositivo para separar tus gastos personales.<div class="who" style="margin-top:8px">'+cfg().miembros.map(m=>'<button type="button" class="small" data-yo="'+esc(m.key)+'">'+esc(m.nombre)+'</button>').join('')+'</div></div>'+h;
+  if(S.tab==='resumen' && D.gastos.length && (!D.respaldo || Date.now()-D.respaldo>7*864e5)) h='<div class="notice n-warn"><b>Haz un respaldo.</b> Tus datos solo viven en este celular. '+(D.respaldo?'El último fue hace '+Math.floor((Date.now()-D.respaldo)/864e5)+' días.':'Todavía no has hecho ninguno.')+' <button type="button" class="small" id="bkNow" style="margin-top:6px">Respaldar ahora</button></div>'+h;
   view.innerHTML = '<div class="wrap" style="padding:0">'+h+'</div>';
   bindView();
 }
@@ -112,7 +119,7 @@ function filaGasto(g){
   if(g.fondo==='personal') estado='<span class="pill p-priv">Privado</span>';
   else if(g.cobro==='pendiente' && g.metodo!=='fondo') estado='<span class="pill p-warn">Por cobrar</span>';
   else if(g.cobro==='cobrado') estado='<span class="pill p-ok">Cobrado</span>';
-  if(esNuevo(g)) estado+=' <span class="pill p-acc">Nuevo</span>';
+
   return '<div class="row" data-gasto="'+esc(g.id)+'" data-priv="'+(g._priv?1:0)+'" role="button" tabindex="0">'+
     '<div class="main"><div class="t">'+esc(g.concepto||'Gasto')+(g.lugar?' <span class="sub">· '+esc(g.lugar)+'</span>':'')+'</div>'+
     '<div class="m"><span>'+fd(g.fecha)+'</span><span>'+esc(f.nombre)+'</span><span>Pagó '+esc(miembro(g.pago))+'</span><span>'+met+'</span>'+estado+'</div></div>'+
@@ -218,7 +225,7 @@ function vTarjetas(){
 function vFondos(){
   let h='<section class="section"><div class="sec-head"><h2>Fondos</h2><button type="button" class="small" id="addFondo">+ Fondo</button></div>';
   cfg().fondos.forEach(f=>{
-    h+='<div class="card section" style="gap:8px"><div class="sec-head"><div><h2>'+esc(f.nombre)+'</h2><div class="sub">'+(f.tipo==='bolsa'?'Bolsa con aportaciones':'Reparto: '+cfg().miembros.map(m=>esc(m.nombre)+' '+Math.round(share(f,m.key))+'%').join(' · '))+'</div></div><button type="button" class="small" data-edit-fondo="'+esc(f.key)+'">Editar</button></div>';
+    h+='<div class="card section" style="gap:8px"><div class="sec-head"><div><h2>'+esc(f.nombre)+'</h2><div class="sub">'+(f.tipo==='bolsa'?'Bolsa con aportaciones':'Reparto: '+cfg().miembros.map(m=>esc(m.nombre)+' '+((f.reparto||{})[m.key]||0)+'%').join(' · '))+'</div></div><button type="button" class="small" data-edit-fondo="'+esc(f.key)+'">Editar</button></div>';
     if(f.tipo==='bolsa'){
       const s=saldoFondo(f);
       h+='<div class="big" style="color:'+(s.libre<0?'var(--bad)':'var(--ink)')+'">'+money(s.libre)+'</div><div class="sub">Disponible después de reembolsar lo pendiente</div>';
@@ -234,16 +241,17 @@ function vFondos(){
     h+='</div>';
   });
   h+='<div class="card"><h2>Personal</h2><div class="sub">Gastos privados de cada quien. No entran al balance ni los ve la otra persona.</div></div>';
-  h+='<div class="card section" style="gap:8px"><h2>Personas del hogar</h2>'+cfg().miembros.map(m=>'<div class="kv"><span>'+esc(m.nombre)+(m.key===S.uid?' (tú)':'')+'</span><button type="button" class="small" data-edit-miembro="'+esc(m.key)+'">Renombrar</button></div>').join('')+
-    '<div class="sub">Para invitar a tu pareja, mándale este enlace. Entra con su cuenta de Google y queda unida a este hogar.</div><div class="chips"><button type="button" class="small primary" id="invCopy">Copiar invitación</button><a class="btn small" target="_blank" rel="noopener" href="https://wa.me/?text='+encodeURIComponent('Únete a nuestros Gastos de Casa: '+linkInvitacion())+'">Mandar por WhatsApp</a></div></div>';
-  h+='<div class="card section" style="gap:8px"><h2>Tu cuenta</h2><div class="sub">'+esc(S.email||'')+'</div><div><button type="button" class="small" id="logout">Cerrar sesión</button></div></div>';
+  h+='<div class="card section" style="gap:8px"><h2>Respaldo</h2><div class="sub">Tus datos se guardan solo en este celular. Respalda seguido y guarda el archivo en Drive o en Archivos. Si cambias de celular o se borra la app, lo recuperas con Restaurar.</div><div class="sub">'+(D.respaldo?'Último respaldo: '+fdl(new Date(D.respaldo)):'Aún no hay respaldo.')+'</div><div class="chips"><button type="button" class="small primary" id="bkSave">Respaldar</button><button type="button" class="small" id="bkLoad">Restaurar</button></div></div>';
+  h+='<div class="card section" style="gap:8px"><h2>Personas</h2>'+cfg().miembros.map(m=>'<div class="kv"><span>'+esc(m.nombre)+'</span><button type="button" class="small" data-edit-miembro="'+esc(m.key)+'">Renombrar</button></div>').join('')+'</div>';
   h+='</section>';
   return h;
 }
 
 function bindView(){
-  const ic=$('#invCopy',view); if(ic) ic.onclick=()=>{ const l=linkInvitacion(); navigator.clipboard.writeText(l).then(()=>toast('Invitación copiada')).catch(()=>toast(l)); };
-  const lo=$('#logout',view); if(lo) lo.onclick=()=>signOut(auth).then(()=>location.reload());
+  view.querySelectorAll('[data-yo]').forEach(b=>b.onclick=()=>guardarYo(b.dataset.yo));
+  const bk=$('#bkNow',view); if(bk) bk.onclick=respaldar;
+  const bk2=$('#bkSave',view); if(bk2) bk2.onclick=respaldar;
+  const rs=$('#bkLoad',view); if(rs) rs.onclick=()=>pedirArchivo();
   view.querySelectorAll('[data-filtro]').forEach(b=>b.onclick=()=>{S.filtro=b.dataset.filtro;render();});
   view.querySelectorAll('[data-gasto]').forEach(r=>{ const open=()=>{ const g=(r.dataset.priv==='1'?S.priv:S.gastos).find(x=>x.id===r.dataset.gasto); if(g) formGasto(g); }; r.onclick=open; r.onkeydown=e=>{if(e.key==='Enter')open();}; });
   const at=$('#addTarjeta',view); if(at) at.onclick=()=>formTarjeta();
@@ -338,9 +346,9 @@ function formTarjeta(t){
     $('#t-save',sh).onclick=async()=>{
       const d={nombre:$('#t-nombre',sh).value.trim(),titular:$('#t-tit',sh).value,diaCorte:Math.min(31,Math.max(1,+$('#t-corte',sh).value||1)),diaPago:Math.min(31,Math.max(1,+$('#t-pago',sh).value||1))};
       if(!d.nombre) return toast('Ponle nombre a la tarjeta');
-      write(()=>setDoc(hRef('tarjetas',t.id||nid()),d)).catch(()=>{}); closeSheet(); toast('Tarjeta guardada');
+      d.id=t.id||nid(); upsert('tarjetas',d); closeSheet(); toast('Tarjeta guardada');
     };
-    const del=$('#t-del',sh); if(del){ let armed=false; del.onclick=async()=>{ if(!armed){armed=true;del.textContent='Toca otra vez para borrar';return;} write(()=>deleteDoc(hRef('tarjetas',t.id))).catch(()=>{}); closeSheet(); toast('Tarjeta borrada'); }; }
+    const del=$('#t-del',sh); if(del){ let armed=false; del.onclick=async()=>{ if(!armed){armed=true;del.textContent='Toca otra vez para borrar';return;} remove('tarjetas',t.id); closeSheet(); toast('Tarjeta borrada'); }; }
   });
 }
 
@@ -351,7 +359,7 @@ function formFondo(f){
     '<div class="field"><label for="f-nombre">Nombre</label><input id="f-nombre" value="'+esc(f.nombre)+'" placeholder="Ej. Escuela, Mascotas"></div>'+
     '<div class="field"><label for="f-tipo">¿Cómo funciona?</label><select id="f-tipo"><option value="bolsa">Bolsa: cada quien aporta y de ahí se paga</option><option value="reparto">Reparto: se divide cada gasto por porcentaje</option></select></div>'+
     '<div id="f-bolsa" class="grid2">'+ms.map(m=>'<div class="field"><label for="fq-'+esc(m.key)+'">Aportación quincenal de '+esc(m.nombre)+'</label><input id="fq-'+esc(m.key)+'" type="number" min="0" step="0.01" value="'+esc((f.quincenal||{})[m.key]||0)+'"></div>').join('')+'</div>'+
-    '<div id="f-rep" class="grid2">'+ms.map(m=>'<div class="field"><label for="fr-'+esc(m.key)+'">% que paga '+esc(m.nombre)+'</label><input id="fr-'+esc(m.key)+'" type="number" min="0" max="100" value="'+esc(Math.round(share(f,m.key)*100)/100)+'"></div>').join('')+'</div>'+
+    '<div id="f-rep" class="grid2">'+ms.map(m=>'<div class="field"><label for="fr-'+esc(m.key)+'">% que paga '+esc(m.nombre)+'</label><input id="fr-'+esc(m.key)+'" type="number" min="0" max="100" value="'+esc((f.reparto||{})[m.key]!=null?f.reparto[m.key]:Math.round(100/ms.length))+'"></div>').join('')+'</div>'+
     '<div class="chips" style="justify-content:space-between"><div>'+(nuevo?'':'<button type="button" class="danger" id="f-del">Quitar fondo</button>')+'</div><button type="button" class="primary" id="f-save">Guardar</button></div>',
   sh=>{
     $('#f-tipo',sh).value=f.tipo; const upd=()=>{ const b=$('#f-tipo',sh).value==='bolsa'; $('#f-bolsa',sh).hidden=!b; $('#f-rep',sh).hidden=b; }; $('#f-tipo',sh).onchange=upd; upd();
@@ -370,41 +378,38 @@ function formFondo(f){
 
 function formMiembro(k){
   openSheet('<div class="sec-head"><h2>Renombrar</h2><button type="button" class="small" id="x">Cerrar</button></div><div class="field"><label for="m-n">Nombre</label><input id="m-n" value="'+esc(miembro(k))+'"></div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="m-s">Guardar</button></div>',
-  sh=>{ $('#x',sh).onclick=closeSheet; $('#m-s',sh).onclick=async()=>{ const n=$('#m-n',sh).value.trim(); if(!n) return; try{ await write(()=>updateDoc(hRef(),{['nombres.'+k]:n})); }catch(e){} closeSheet(); }; });
+  sh=>{ $('#x',sh).onclick=closeSheet; $('#m-s',sh).onclick=async()=>{ const n=$('#m-n',sh).value.trim(); if(!n) return; const c=JSON.parse(JSON.stringify(cfg())); c.miembros.forEach(m=>{if(m.key===k)m.nombre=n;}); await guardarCfg(c); closeSheet(); }; });
 }
 
 function formAporte(fk){
   openSheet('<div class="sec-head"><h2>Aportación a '+esc(fondo(fk).nombre)+'</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
     '<div class="grid2"><div class="field"><label for="a-m">Quién aporta</label><select id="a-m">'+optM(S.yo)+'</select></div><div class="field"><label for="a-monto">Monto</label><input id="a-monto" type="number" min="0" step="0.01"></div></div>'+
     '<div class="field"><label for="a-f">Fecha</label><input id="a-f" type="date" value="'+ymd(hoy())+'"></div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="a-s">Guardar</button></div>',
-  sh=>{ $('#x',sh).onclick=closeSheet; $('#a-s',sh).onclick=async()=>{ const m=r2(+$('#a-monto',sh).value||0); if(!(m>0)) return toast('Escribe el monto'); write(()=>setDoc(hRef('aportaciones',nid()),{fondo:fk,miembro:$('#a-m',sh).value,monto:m,fecha:$('#a-f',sh).value})).catch(()=>{}); closeSheet(); toast('Aportación registrada'); }; });
+  sh=>{ $('#x',sh).onclick=closeSheet; $('#a-s',sh).onclick=async()=>{ const m=r2(+$('#a-monto',sh).value||0); if(!(m>0)) return toast('Escribe el monto'); D.aportaciones.push({id:nid(),fondo:fk,miembro:$('#a-m',sh).value,monto:m,fecha:$('#a-f',sh).value}); persist(); closeSheet(); toast('Aportación registrada'); }; });
 }
 
-// ---------- escrituras ----------
-// Firestore guarda primero en el teléfono y sincroniza después, así que no esperamos al servidor (funciona sin señal)
-function write(fn){
-  return Promise.resolve().then(fn).catch(e=>{ console.error(e); toast(e&&e.code==='permission-denied'?'No tienes permiso para guardar esto':'No se pudo guardar, intenta de nuevo'); throw e; });
+function elegirYo(){
+  openSheet('<div class="sec-head"><h2>¿Quién eres?</h2><button type="button" class="small" id="x">Cerrar</button></div><div class="sub">Se usa para tus gastos personales y como “quién pagó” por defecto.</div><div class="who">'+cfg().miembros.map(m=>'<button type="button" data-yo2="'+esc(m.key)+'">'+esc(m.nombre)+'</button>').join('')+'</div>',
+  sh=>{ $('#x',sh).onclick=closeSheet; sh.querySelectorAll('[data-yo2]').forEach(b=>b.onclick=()=>{ guardarYo(b.dataset.yo2); closeSheet(); }); });
 }
-const hRef = (...p) => doc(fs,'hogares',S.hogarId,...p);
-const pRef = id => doc(fs,'usuarios',S.uid,'gastos',id);
-const nid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+
+// ---------- escrituras (todo se guarda en este celular) ----------
+const nid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+function upsert(col, item){ const a=D[col]; const i=a.findIndex(x=>x.id===item.id); if(i>=0) a[i]=item; else a.push(item); persist(); }
+function remove(col, id){ D[col]=D[col].filter(x=>x.id!==id); persist(); }
 async function guardarGasto(old, d, nuevo){
-  const wasPriv=!!old._priv, isPriv=d.fondo==='personal';
-  const id = (!nuevo && wasPriv===isPriv) ? old.id : nid();
-  const body=Object.assign({},d,{creadoPor: old.creadoPor||S.uid});
-  write(()=> isPriv ? setDoc(pRef(id),body) : setDoc(hRef('gastos',id),body)).catch(()=>{});
-  if(!nuevo && wasPriv!==isPriv) write(()=> wasPriv ? deleteDoc(pRef(old.id)) : deleteDoc(hRef('gastos',old.id))).catch(()=>{});
-  closeSheet(); toast(isPriv?'Gasto privado guardado':'Gasto guardado');
+  const body=Object.assign({}, d, {id: nuevo?nid():old.id});
+  upsert('gastos', body); closeSheet(); toast(d.fondo==='personal'?'Gasto privado guardado':'Gasto guardado');
 }
-async function borrarGasto(g){ write(()=> g._priv ? deleteDoc(pRef(g.id)) : deleteDoc(hRef('gastos',g.id))).catch(()=>{}); closeSheet(); toast('Gasto borrado'); }
-async function guardarCfg(c){ try{ await write(()=>updateDoc(hRef(),{fondos:c.fondos})); }catch(e){} }
-async function togglePagado(k){ const cur=!!(S.estados[k]&&S.estados[k].pagado); write(()=>setDoc(hRef('estados',k),{pagado:!cur,fecha:ymd(hoy())})).catch(()=>{}); }
+async function borrarGasto(g){ remove('gastos', g.id); closeSheet(); toast('Gasto borrado'); }
+async function guardarCfg(c){ D.miembros=c.miembros; D.fondos=c.fondos; persist(); }
+async function togglePagado(k){ const cur=!!(D.estados[k]&&D.estados[k].pagado); D.estados[k]={pagado:!cur,fecha:ymd(hoy())}; persist(); }
 async function registrarQuincena(fk){
   const f=fondo(fk), q=f.quincenal||{}; const ms=cfg().miembros.filter(m=>(+q[m.key]||0)>0);
   if(!ms.length){ toast('Primero define la aportación quincenal en Editar'); return formFondo(cfg().fondos.find(x=>x.key===fk)); }
-  ms.forEach(m=>write(()=>setDoc(hRef('aportaciones',nid()),{fondo:fk,miembro:m.key,monto:+q[m.key],fecha:ymd(hoy()),quincena:true})).catch(()=>{}));
-  toast('Quincena registrada');
+  ms.forEach(m=>D.aportaciones.push({id:nid(),fondo:fk,miembro:m.key,monto:+q[m.key],fecha:ymd(hoy()),quincena:true})); persist(); toast('Quincena registrada');
 }
+async function guardarYo(k){ D.yo=k; persist(); }
 // ---------- compartir balance ----------
 function textoBalance(){
   const today=hoy(); const L=[];
@@ -421,92 +426,117 @@ function textoBalance(){
   if(msi.length){ L.push(''); L.push('Meses sin intereses:'); msi.forEach(({g,d})=>L.push('• '+g.concepto+': restan '+money(d.restante)+' ('+d.faltan+' de '+d.n+' de '+money(d.mensual)+')')); }
   return L.join('\n');
 }
-$('#shareBtn').onclick=()=>{
-  const txt=textoBalance();
-  openSheet('<div class="sec-head"><h2>Enviar balance</h2><button type="button" class="small" id="x">Cerrar</button></div><div class="sub">No incluye gastos personales.</div><textarea id="b-t" readonly>'+esc(txt)+'</textarea><div class="chips" style="justify-content:flex-end"><a class="btn" id="b-wa" target="_blank" rel="noopener" href="https://wa.me/?text='+encodeURIComponent(txt)+'">Abrir en WhatsApp</a><button type="button" class="primary" id="b-c">Copiar</button></div>',
-  sh=>{ $('#x',sh).onclick=closeSheet; $('#b-c',sh).onclick=()=>{ const ta=$('#b-t',sh); navigator.clipboard.writeText(txt).then(()=>toast('Balance copiado')).catch(()=>{ ta.focus(); ta.select(); toast('Selecciona y copia el texto'); }); }; });
-};
 $('#fab').onclick=()=>formGasto();
-document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{ if(S.tab==='gastos'&&b.dataset.tab!=='gastos') marcarVisto(); S.tab=b.dataset.tab; render(); window.scrollTo(0,0);});
+document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab; render(); window.scrollTo(0,0);});
 
-// ---------- novedades ----------
-function esNuevo(g){ return !g._priv && g.creadoPor && g.creadoPor!==S.uid && (g.creado||0)>(S.visto||0); }
-function nuevosGastos(){ return S.gastos.filter(esNuevo); }
-function marcarVisto(){ if(!nuevosGastos().length) return; S.visto=Date.now(); setDoc(doc(fs,'usuarios',S.uid),{visto:S.visto},{merge:true}).catch(()=>{}); }
-function linkInvitacion(){ return location.origin+location.pathname+'?unir='+encodeURIComponent(S.hogarId||''); }
-
-// ---------- pantallas sin hogar ----------
-function shell(on){ ['#fab','#tabs','#shareBtn'].forEach(s=>$(s).classList.toggle('hide',!on)); }
-function pantallaLogin(msg){
-  shell(false); $('#topbar').classList.add('hide');
-  const unir=new URLSearchParams(location.search).get('unir');
-  view.innerHTML='<div class="login"><h1>Gastos de Casa</h1><div class="sub">'+(unir?'Te invitaron a un hogar. Entra para unirte.':'Gastos compartidos de la familia: tarjetas, cortes, meses sin intereses y quién le debe a quién.')+'</div>'+
-   (msg?'<div class="notice n-warn">'+esc(msg)+'</div>':'')+
-   '<button type="button" class="primary" id="lg-google" style="justify-content:center">Entrar con Google</button>'+
-   '<div class="sep">o con correo</div>'+
-   '<div class="field"><label for="lg-mail">Correo</label><input id="lg-mail" type="email" autocomplete="email"></div>'+
-   '<div class="field"><label for="lg-pass">Contraseña</label><input id="lg-pass" type="password" autocomplete="current-password"></div>'+
-   '<div class="chips"><button type="button" id="lg-in">Entrar</button><button type="button" id="lg-new">Crear cuenta</button><button type="button" class="small" id="lg-reset">Olvidé mi contraseña</button></div></div>';
-  const err=e=>{ console.error(e); const m={'auth/invalid-credential':'Correo o contraseña incorrectos.','auth/wrong-password':'Contraseña incorrecta.','auth/user-not-found':'No hay cuenta con ese correo; toca Crear cuenta.','auth/email-already-in-use':'Ya existe una cuenta con ese correo; toca Entrar.','auth/weak-password':'La contraseña debe tener al menos 6 caracteres.','auth/operation-not-allowed':'Este método de entrada no está activado en Firebase.','auth/unauthorized-domain':'Falta autorizar este dominio en Firebase (Authentication > Configuración > Dominios autorizados).'}; pantallaLogin(m[e.code]||('No se pudo entrar ('+(e.code||e.message)+').')); };
-  $('#lg-google').onclick=async()=>{ const p=new GoogleAuthProvider(); try{ await signInWithPopup(auth,p); }catch(e){ if(e.code==='auth/popup-blocked'||e.code==='auth/operation-not-supported-in-this-environment') signInWithRedirect(auth,p); else if(e.code!=='auth/popup-closed-by-user'&&e.code!=='auth/cancelled-popup-request') err(e); } };
-  const mail=()=>$('#lg-mail').value.trim(), pass=()=>$('#lg-pass').value;
-  $('#lg-in').onclick=()=>signInWithEmailAndPassword(auth,mail(),pass()).catch(err);
-  $('#lg-new').onclick=()=>createUserWithEmailAndPassword(auth,mail(),pass()).catch(err);
-  $('#lg-reset').onclick=()=>{ if(!mail()) return toast('Escribe tu correo'); sendPasswordResetEmail(auth,mail()).then(()=>toast('Te mandamos un correo para cambiarla')).catch(err); };
+// ---------- respaldo ----------
+async function respaldar(){
+  const json=JSON.stringify({app:'gastos-casa',version:1,fecha:new Date().toISOString(),datos:D},(k,v)=>k.startsWith('_')?undefined:v,1);
+  const name='gastos-casa-'+ymd(hoy())+'.json';
+  const file=new File([json],name,{type:'application/json'});
+  let ok=false;
+  try{ if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:'Respaldo Gastos de Casa'}); ok=true; } }
+  catch(e){ if(e&&e.name==='AbortError') return; }
+  if(!ok){ const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000); }
+  D.respaldo=Date.now(); persist(); toast('Respaldo listo: guárdalo en Drive o Archivos');
 }
-function pantallaSinHogar(nombre){
-  shell(false); $('#topbar').classList.remove('hide'); $('#whoLine').textContent='Hola, '+nombre;
-  view.innerHTML='<div class="section"><div class="card section"><h2>Crea el hogar</h2><div class="sub">Lo hace una sola persona. Después invitas a tu pareja con un enlace.</div><div><button type="button" class="primary" id="mk">Crear hogar</button></div></div>'+
-   '<div class="card section"><h2>¿Te invitaron?</h2><div class="sub">Pega aquí el enlace o el código que te mandaron.</div><input id="code" placeholder="https://…?unir=…"><div><button type="button" id="join">Unirme</button></div></div>'+
-   '<div><button type="button" class="small" id="lo2">Cerrar sesión</button></div></div>';
-  $('#mk').onclick=async()=>{ const ref=doc(collection(fs,'hogares')); try{ await setDoc(ref,{miembros:[S.uid],nombres:{[S.uid]:nombre},fondos:DEFAULT_FONDOS,creado:Date.now()}); await setDoc(doc(fs,'usuarios',S.uid),{hogar:ref.id},{merge:true}); entrarHogar(ref.id); }catch(e){ console.error(e); toast('No se pudo crear. Revisa las reglas de Firestore.'); } };
-  $('#join').onclick=()=>{ let v=$('#code').value.trim(); const m=v.match(/unir=([A-Za-z0-9]+)/); if(m) v=m[1]; if(!/^[A-Za-z0-9]{10,}$/.test(v)) return toast('Ese enlace no se ve bien'); unirse(v,nombre); };
-  $('#lo2').onclick=()=>signOut(auth).then(()=>location.reload());
-}
-async function unirse(hid,nombre){
-  try{
-    await updateDoc(doc(fs,'hogares',hid),{miembros:arrayUnion(S.uid),['nombres.'+S.uid]:nombre});
-  }catch(e){
-    // si ya era miembro, la actualización puede fallar por las reglas; probamos leer
-    try{ const s=await getDoc(doc(fs,'hogares',hid)); if(!s.exists()) throw e; }catch(e2){ console.error(e); toast('No se pudo unir. Pide un enlace nuevo.'); return; }
-  }
-  await setDoc(doc(fs,'usuarios',S.uid),{hogar:hid},{merge:true}).catch(()=>{});
-  history.replaceState(null,'',location.pathname);
-  entrarHogar(hid);
+function pedirArchivo(){
+  const inp=document.createElement('input'); inp.type='file'; inp.accept='.json,application/json';
+  inp.onchange=()=>{ const f=inp.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>{
+    let obj; try{ obj=JSON.parse(rd.result); }catch(e){ return toast('Ese archivo no es un respaldo válido'); }
+    const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
+    const n=d.gastos.length;
+    const aplicar=()=>{ D=Object.assign({aportaciones:[],estados:{},respaldo:Date.now()},d); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
+    if(!D || !D.gastos.length) return aplicar();
+    openSheet('<div class="sec-head"><h2>Restaurar respaldo</h2><button type="button" class="small" id="x">Cancelar</button></div><div class="notice n-warn">Esto reemplaza lo que hay en este celular ('+D.gastos.length+' gastos) por el respaldo del '+esc(obj.fecha?fdl(new Date(obj.fecha)):'archivo')+' ('+n+' gastos).</div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="ok">Reemplazar</button></div>',
+      sh=>{ $('#x',sh).onclick=closeSheet; $('#ok',sh).onclick=aplicar; });
+  }; rd.readAsText(f); };
+  inp.click();
 }
 
-// ---------- conexión ----------
-let unsubs=[];
-function entrarHogar(hid){
-  unsubs.forEach(u=>u()); unsubs=[];
-  S.hogarId=hid; S.loaded={}; shell(true); $('#topbar').classList.remove('hide'); render();
-  const timer=setTimeout(()=>{ if(!S.loaded.gastos){ S.offline=true; S.loaded.gastos=true; render(); } },10000);
-  const on=(ref,fn,k)=>unsubs.push(onSnapshot(ref,{includeMetadataChanges:false},s=>{ fn(s); S.loaded[k]=true; if(k==='gastos'){ clearTimeout(timer); S.offline=s.metadata.fromCache&&!navigator.onLine; } render(); },e=>{ console.error(k,e); S.loaded[k]=true; render(); }));
-  on(doc(fs,'hogares',hid),s=>{ S.hogar=s.exists()?s.data():null; },'hogar');
-  const col=(n,fn)=>on(collection(fs,'hogares',hid,n),fn,n);
-  col('gastos',s=>{ S.gastos=s.docs.map(d=>Object.assign({id:d.id},d.data())); });
-  col('tarjetas',s=>{ S.tarjetas=s.docs.map(d=>Object.assign({id:d.id},d.data())); });
-  col('aportaciones',s=>{ S.aport=s.docs.map(d=>Object.assign({id:d.id},d.data())); });
-  col('estados',s=>{ const m={}; s.docs.forEach(d=>m[d.id]=d.data()); S.estados=m; });
-  on(collection(fs,'usuarios',S.uid,'gastos'),s=>{ S.priv=s.docs.map(d=>Object.assign({id:d.id,_priv:true},d.data())); },'priv');
+// ---------- enviar balance con selección ----------
+const destinoNombre = de => de.startsWith('fondo:') ? fondo(de.slice(6)).nombre : miembro(de);
+function abrirBalance(){
+  const todas=pendientes();
+  const destinos=[...new Set(todas.map(d=>d.de))];
+  const ecs=estadosCuenta().filter(e=>e.pago>=new Date(hoy().getFullYear(),hoy().getMonth()-1,1)&&e.items.some(i=>!i.gasto._priv));
+  const st={para:destinos.length===1?destinos[0]:'todos', periodo:'todo', ec:(ecs.find(e=>e.pago>=hoy())||ecs[0]||{}).key||'', desde:'', hasta:ymd(hoy()), fondos:null, quitar:new Set()};
+  if(!todas.length){ return openSheet('<div class="sec-head"><h2>Enviar balance</h2><button type="button" class="small" id="x">Cerrar</button></div><div class="empty">No hay nada pendiente de cobrar.</div>',sh=>{$('#x',sh).onclick=closeSheet;}); }
+  openSheet('<div class="sec-head"><h2>Enviar balance</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
+    '<div class="field"><label>¿A quién?</label><div class="chips" id="b-para"></div></div>'+
+    '<div class="field"><label for="b-per">¿Qué periodo?</label><select id="b-per"><option value="todo">Todo lo pendiente</option><option value="corte">Un corte de tarjeta</option><option value="rango">Rango de fechas</option></select></div>'+
+    '<div class="field" id="b-ecbox"><label for="b-ec">Corte</label><select id="b-ec">'+ecs.map(e=>'<option value="'+esc(e.key)+'"'+(e.key===st.ec?' selected':'')+'>'+esc(e.tarjeta.nombre)+' · corte '+fd(e.corte)+' · paga '+fd(e.pago)+'</option>').join('')+'</select></div>'+
+    '<div class="grid2" id="b-rbox"><div class="field"><label for="b-d">Desde</label><input id="b-d" type="date"></div><div class="field"><label for="b-h">Hasta</label><input id="b-h" type="date"></div></div>'+
+    '<div class="field"><label>Fondos</label><div class="chips" id="b-fon"></div></div>'+
+    '<div class="field"><label>Gastos (toca para quitar o poner)</label><div class="list" id="b-items"></div></div>'+
+    '<div class="field"><label for="b-t">Vista previa (puedes editarla)</label><textarea id="b-t"></textarea></div>'+
+    '<div class="chips" style="justify-content:space-between"><button type="button" class="small" id="b-cob">Marcar como cobrados</button><div class="chips"><button type="button" id="b-c">Copiar</button><a class="btn primary" id="b-wa" target="_blank" rel="noopener" href="#">Enviar por WhatsApp</a></div></div>',
+  sh=>{
+    $('#x',sh).onclick=closeSheet;
+    $('#b-h',sh).value=st.hasta;
+    const base=()=>{
+      let ds=todas.filter(d=>st.para==='todos'||d.de===st.para);
+      if(st.periodo==='corte'){ const e=ecs.find(x=>x.key===st.ec); const ids=new Set(e?e.items.map(i=>i.gasto.id):[]); ds=ds.filter(d=>ids.has(d.g.id)); }
+      if(st.periodo==='rango'){ ds=ds.filter(d=>(!st.desde||d.g.fecha>=st.desde)&&(!st.hasta||d.g.fecha<=st.hasta)); }
+      return ds;
+    };
+    const elegidos=()=>base().filter(d=>(!st.fondos||st.fondos.has(d.g.fondo)) && !st.quitar.has(d.g.id+'>'+d.de));
+    let editado=false;
+    const draw=()=>{
+      $('#b-ecbox',sh).hidden=st.periodo!=='corte'; $('#b-rbox',sh).hidden=st.periodo!=='rango';
+      $('#b-para',sh).innerHTML=['todos'].concat(destinos).map(k=>'<button type="button" class="chip" data-p="'+esc(k)+'" aria-pressed="'+(st.para===k)+'">'+esc(k==='todos'?'Todos':destinoNombre(k))+'</button>').join('');
+      const bs=base(); const fks=[...new Set(bs.map(d=>d.g.fondo))];
+      $('#b-fon',sh).innerHTML=fks.length?fks.map(k=>'<button type="button" class="chip" data-f="'+esc(k)+'" aria-pressed="'+(!st.fondos||st.fondos.has(k))+'">'+esc(fondo(k).nombre)+'</button>').join(''):'<span class="sub">Sin gastos en este periodo</span>';
+      $('#b-items',sh).innerHTML=bs.length?bs.filter(d=>!st.fondos||st.fondos.has(d.g.fondo)).sort((a,b)=>a.g.fecha.localeCompare(b.g.fecha)).map(d=>{ const k=d.g.id+'>'+d.de, on=!st.quitar.has(k);
+        return '<div class="row" data-k="'+esc(k)+'" role="button" tabindex="0" style="opacity:'+(on?1:.45)+'"><div class="main"><div class="t">'+(on?'✓ ':'')+esc(d.g.concepto)+'</div><div class="m"><span>'+fd(d.g.fecha)+'</span><span>'+esc(fondo(d.g.fondo).nombre)+'</span>'+(st.para==='todos'?'<span>'+esc(destinoNombre(d.de))+'</span>':'')+'</div></div><div class="amt">'+money(d.monto)+'</div></div>'; }).join(''):'<div class="empty">Nada pendiente con estos filtros.</div>';
+      if(!editado) $('#b-t',sh).value=texto();
+      $('#b-wa',sh).href='https://wa.me/?text='+encodeURIComponent($('#b-t',sh).value);
+      sh.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{ st.para=b.dataset.p; st.fondos=null; st.quitar.clear(); editado=false; draw(); });
+      sh.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{ const all=[...new Set(base().map(d=>d.g.fondo))]; if(!st.fondos) st.fondos=new Set(all); st.fondos.has(b.dataset.f)?st.fondos.delete(b.dataset.f):st.fondos.add(b.dataset.f); editado=false; draw(); });
+      sh.querySelectorAll('[data-k]').forEach(r=>{ const t=()=>{ st.quitar.has(r.dataset.k)?st.quitar.delete(r.dataset.k):st.quitar.add(r.dataset.k); editado=false; draw(); }; r.onclick=t; r.onkeydown=e=>{if(e.key==='Enter')t();}; });
+    };
+    const texto=()=>{
+      const ds=elegidos(); const L=[]; const yo=miembro(S.yo);
+      const per = st.periodo==='corte' ? (()=>{const e=ecs.find(x=>x.key===st.ec); return e?' del corte '+fd(e.corte)+' de '+e.tarjeta.nombre:'';})() : st.periodo==='rango' ? (st.desde?' del '+fd(st.desde):'')+(st.hasta?' al '+fd(st.hasta):'') : '';
+      const grupos={}; ds.forEach(d=>(grupos[d.de]=grupos[d.de]||[]).push(d));
+      const ks=Object.keys(grupos);
+      if(!ks.length) return 'No hay gastos seleccionados.';
+      if(st.para!=='todos') L.push('Hola, te paso los gastos pendientes'+per+' ('+fdl(hoy())+'). Los pagó '+yo+':');
+      else L.push('Gastos pendientes de cobrar'+per+' ('+fdl(hoy())+'), pagados por '+yo+':');
+      ks.forEach(k=>{
+        const g=grupos[k].sort((a,b)=>a.g.fecha.localeCompare(b.g.fecha));
+        if(st.para==='todos'){ L.push(''); L.push('*'+destinoNombre(k)+'*'); } else L.push('');
+        g.forEach(d=>{ const f=fondo(d.g.fondo); const parte = f.tipo==='reparto' && d.monto < d.g.monto ? ' (tu parte de '+money(d.g.monto)+')' : ''; L.push('• '+fd(d.g.fecha)+' · '+d.g.concepto+': '+money(d.monto)+parte); });
+        L.push('Total: '+money(g.reduce((s,d)=>s+d.monto,0)));
+      });
+      if(ks.length>1){ L.push(''); L.push('Total general: '+money(ds.reduce((s,d)=>s+d.monto,0))); }
+      return L.join('\n');
+    };
+    $('#b-per',sh).onchange=e=>{ st.periodo=e.target.value; st.quitar.clear(); editado=false; draw(); };
+    $('#b-ec',sh).onchange=e=>{ st.ec=e.target.value; editado=false; draw(); };
+    $('#b-d',sh).oninput=e=>{ st.desde=e.target.value; editado=false; draw(); };
+    $('#b-h',sh).oninput=e=>{ st.hasta=e.target.value; editado=false; draw(); };
+    $('#b-t',sh).oninput=()=>{ editado=true; $('#b-wa',sh).href='https://wa.me/?text='+encodeURIComponent($('#b-t',sh).value); };
+    $('#b-c',sh).onclick=()=>{ const t=$('#b-t',sh).value; (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Copiado')).catch(()=>{ $('#b-t',sh).select(); toast('Selecciona y copia el texto'); }); };
+    let armed=false; $('#b-cob',sh).onclick=()=>{ const ds=elegidos(); if(!ds.length) return; if(!armed){ armed=true; $('#b-cob',sh).textContent='Toca otra vez: marcar '+ds.length+' como cobrados'; return; }
+      const ids=new Set(ds.map(d=>d.g.id)); D.gastos.forEach(g=>{ if(ids.has(g.id)) g.cobro='cobrado'; }); persist(); closeSheet(); toast('Marcados como cobrados'); };
+    draw();
+  });
 }
-window.addEventListener('online',()=>{ S.offline=false; if(S.hogarId) render(); });
-window.addEventListener('offline',()=>{ S.offline=true; if(S.hogarId) render(); });
+$('#shareBtn').onclick=abrirBalance;
 
-getRedirectResult(auth).catch(e=>console.error(e));
-onAuthStateChanged(auth, async u=>{
-  if(!u){ pantallaLogin(); return; }
-  S.uid=u.uid; S.yo=u.uid; S.email=u.email||'';
-  const nombre=(u.displayName||(u.email||'').split('@')[0]||'Yo').split(' ')[0];
-  view.innerHTML='<div class="notice n-info">Entrando…</div>';
-  let perfil={};
-  try{ const p=await getDoc(doc(fs,'usuarios',u.uid)); perfil=p.exists()?p.data():{}; }catch(e){ console.error(e); }
-  S.visto=perfil.visto||Date.now();
-  if(!perfil.visto) setDoc(doc(fs,'usuarios',u.uid),{visto:S.visto},{merge:true}).catch(()=>{});
-  const unir=new URLSearchParams(location.search).get('unir');
-  if(unir && unir!==perfil.hogar) return unirse(unir,nombre);
-  if(perfil.hogar) return entrarHogar(perfil.hogar);
-  pantallaSinHogar(nombre);
-});
-
+// ---------- arranque ----------
+function bienvenida(){
+  $('#fab').hidden=true; document.querySelector('nav.tabs').hidden=true; $('#shareBtn').hidden=true;
+  $('#whoLine').textContent='Tus datos se guardan solo en este celular';
+  view.innerHTML='<div class="section"><div class="card section"><h2>¿Ya tienes un respaldo?</h2><div class="sub">Elige el archivo .json de tu respaldo (de Descargas, Drive o Archivos) para cargar tus tarjetas y gastos.</div><div><button type="button" class="primary" id="w-r">Restaurar respaldo</button></div></div>'+
+    '<div class="card section"><h2>Empezar desde cero</h2><div class="sub">Con fondos de Casa, Niños y Básquetbol. Después agregas tus tarjetas.</div><div><button type="button" id="w-n">Empezar</button></div></div></div>';
+  $('#w-r').onclick=pedirArchivo;
+  $('#w-n').onclick=()=>{ D={version:1,yo:'p1',miembros:DEFAULT_CFG.miembros,fondos:DEFAULT_CFG.fondos,tarjetas:[],gastos:[],aportaciones:[],estados:{},respaldo:0}; persist(); };
+}
+const _persist=persist;
+persist=function(){ $('#fab').hidden=false; document.querySelector('nav.tabs').hidden=false; $('#shareBtn').hidden=false; _persist(); };
+if(D) sync(); else bienvenida();
+try{ navigator.storage && navigator.storage.persist && navigator.storage.persist(); }catch(e){}
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
