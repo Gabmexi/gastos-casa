@@ -430,28 +430,56 @@ $('#fab').onclick=()=>formGasto();
 document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab; render(); window.scrollTo(0,0);});
 
 // ---------- respaldo ----------
-async function respaldar(){
-  const json=JSON.stringify({app:'gastos-casa',version:1,fecha:new Date().toISOString(),datos:D},(k,v)=>k.startsWith('_')?undefined:v,1);
-  const name='gastos-casa-'+ymd(hoy())+'.json';
-  const file=new File([json],name,{type:'application/json'});
-  let ok=false;
-  try{ if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:'Respaldo Gastos de Casa'}); ok=true; } }
-  catch(e){ if(e&&e.name==='AbortError') return; }
-  if(!ok){ const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000); }
-  D.respaldo=Date.now(); persist(); toast('Respaldo listo: guárdalo en Drive o Archivos');
+function textoRespaldo(){ return JSON.stringify({app:'gastos-casa',version:1,fecha:new Date().toISOString(),datos:D},(k,v)=>k.startsWith('_')?undefined:v); }
+function marcarRespaldo(msg){ D.respaldo=Date.now(); persist(); toast(msg); }
+// Respaldar: tres formas, cada una se ejecuta directo del toque (Android/iOS exigen el gesto del usuario)
+function respaldar(){
+  const json=textoRespaldo(), base='gastos-casa-respaldo-'+ymd(hoy());
+  const puedeCompartir=(()=>{ try{ const f=new File([json],base+'.txt',{type:'text/plain'}); return !!(navigator.canShare&&navigator.canShare({files:[f]})); }catch(e){ return false; } })();
+  openSheet('<div class="sec-head"><h2>Respaldar</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
+    '<div class="sub">Elige cómo guardar tu respaldo ('+D.gastos.length+' gastos, '+D.tarjetas.length+' tarjetas). Guárdalo en Drive para no perderlo.</div>'+
+    (puedeCompartir?'<button type="button" class="primary" id="r-share" style="justify-content:center">Guardar en Drive / compartir</button>':'')+
+    '<button type="button" id="r-down" style="justify-content:center">Descargar archivo al celular</button>'+
+    '<button type="button" id="r-copy" style="justify-content:center">Copiar como texto</button>'+
+    '<div class="sub" id="r-hint">Si copias el texto, pégalo en una nota de Keep, en un correo para ti o en WhatsApp contigo mismo. Para restaurar, usa "Pegar texto" en Restaurar.</div>'+
+    '<textarea id="r-txt" readonly hidden></textarea>',
+  sh=>{
+    $('#x',sh).onclick=closeSheet;
+    const sb=$('#r-share',sh); if(sb) sb.onclick=()=>{
+      const f=new File([json],base+'.txt',{type:'text/plain'});
+      navigator.share({files:[f],title:'Respaldo Gastos de Casa'}).then(()=>{ closeSheet(); marcarRespaldo('Respaldo guardado'); }).catch(e=>{ if(!e||e.name!=='AbortError') toast('No se pudo compartir; usa Descargar o Copiar'); });
+    };
+    $('#r-down',sh).onclick=()=>{
+      try{ const a=document.createElement('a'); a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(json); a.download=base+'.txt'; a.rel='noopener'; document.body.appendChild(a); a.click(); setTimeout(()=>a.remove(),1000);
+        closeSheet(); marcarRespaldo('Revisa tus Descargas: '+base+'.txt'); }
+      catch(e){ toast('No se pudo descargar; usa Copiar como texto'); }
+    };
+    $('#r-copy',sh).onclick=()=>{
+      const ta=$('#r-txt',sh); ta.hidden=false; ta.value=json; ta.focus(); ta.select();
+      const ok=()=>marcarRespaldo('Respaldo copiado. Pégalo en una nota o correo');
+      if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(json).then(ok).catch(()=>{ try{ if(document.execCommand('copy')) ok(); else toast('Mantén presionado el texto y copia'); }catch(e){ toast('Mantén presionado el texto y copia'); } });
+      else { try{ document.execCommand('copy')?ok():toast('Mantén presionado el texto y copia'); }catch(e){ toast('Mantén presionado el texto y copia'); } }
+    };
+  });
+}
+function aplicarRespaldo(txt){
+  let obj; try{ obj=JSON.parse(String(txt).trim()); }catch(e){ return toast('Ese texto o archivo no es un respaldo válido'); }
+  const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
+  const n=d.gastos.length;
+  const aplicar=()=>{ D=Object.assign({aportaciones:[],estados:{}},d); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
+  if(!D || !D.gastos.length) return aplicar();
+  openSheet('<div class="sec-head"><h2>Restaurar respaldo</h2><button type="button" class="small" id="x">Cancelar</button></div><div class="notice n-warn">Esto reemplaza lo que hay en este celular ('+D.gastos.length+' gastos) por el respaldo del '+esc(obj.fecha?fdl(new Date(obj.fecha)):'archivo')+' ('+n+' gastos).</div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="ok">Reemplazar</button></div>',
+    sh=>{ $('#x',sh).onclick=closeSheet; $('#ok',sh).onclick=aplicar; });
 }
 function pedirArchivo(){
-  const inp=document.createElement('input'); inp.type='file'; inp.accept='.json,application/json';
-  inp.onchange=()=>{ const f=inp.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>{
-    let obj; try{ obj=JSON.parse(rd.result); }catch(e){ return toast('Ese archivo no es un respaldo válido'); }
-    const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
-    const n=d.gastos.length;
-    const aplicar=()=>{ D=Object.assign({aportaciones:[],estados:{},respaldo:Date.now()},d); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
-    if(!D || !D.gastos.length) return aplicar();
-    openSheet('<div class="sec-head"><h2>Restaurar respaldo</h2><button type="button" class="small" id="x">Cancelar</button></div><div class="notice n-warn">Esto reemplaza lo que hay en este celular ('+D.gastos.length+' gastos) por el respaldo del '+esc(obj.fecha?fdl(new Date(obj.fecha)):'archivo')+' ('+n+' gastos).</div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="ok">Reemplazar</button></div>',
-      sh=>{ $('#x',sh).onclick=closeSheet; $('#ok',sh).onclick=aplicar; });
-  }; rd.readAsText(f); };
-  inp.click();
+  openSheet('<div class="sec-head"><h2>Restaurar</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
+    '<label class="btn primary" for="rs-file" style="justify-content:center">Elegir archivo de respaldo</label><input id="rs-file" type="file" style="position:absolute;opacity:0;width:1px;height:1px">'+
+    '<div class="sep">o</div><div class="field"><label for="rs-txt">Pega aquí el texto del respaldo</label><textarea id="rs-txt" placeholder="{&quot;app&quot;:&quot;gastos-casa&quot;…"></textarea></div><button type="button" id="rs-go" style="justify-content:center">Restaurar desde el texto</button>',
+  sh=>{
+    $('#x',sh).onclick=closeSheet;
+    $('#rs-file',sh).onchange=e=>{ const f=e.target.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>aplicarRespaldo(rd.result); rd.onerror=()=>toast('No se pudo leer el archivo'); rd.readAsText(f); };
+    $('#rs-go',sh).onclick=()=>aplicarRespaldo($('#rs-txt',sh).value);
+  });
 }
 
 // ---------- enviar balance con selección ----------
