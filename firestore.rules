@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function isMember(h) {
+      return signed() && request.auth.uid in get(/databases/$(database)/documents/hogares/$(h)).data.miembros;
+    }
+
+    // Hogar: datos compartidos de la familia
+    match /hogares/{h} {
+      allow create: if signed() && request.resource.data.miembros == [request.auth.uid];
+      allow read: if signed() && request.auth.uid in resource.data.miembros;
+      // Un miembro edita la configuración; alguien con el enlace de invitación solo puede agregarse a sí mismo
+      allow update: if signed() && (
+        (request.auth.uid in resource.data.miembros && request.auth.uid in request.resource.data.miembros)
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['miembros', 'nombres'])
+          && request.resource.data.miembros.hasAll(resource.data.miembros)
+          && request.resource.data.miembros.size() == resource.data.miembros.size() + 1
+          && request.auth.uid in request.resource.data.miembros
+          && resource.data.miembros.size() < 6
+        )
+      );
+      allow delete: if false;
+
+      match /{col}/{id} {
+        allow read, write: if col in ['gastos', 'tarjetas', 'aportaciones', 'estados'] && isMember(h);
+      }
+    }
+
+    // Datos personales: solo su dueño los lee y escribe
+    match /usuarios/{uid} {
+      allow read, write: if signed() && request.auth.uid == uid;
+      match /{col}/{id} {
+        allow read, write: if signed() && request.auth.uid == uid;
+      }
+    }
+  }
+}

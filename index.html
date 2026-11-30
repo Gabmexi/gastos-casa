@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Gastos de Casa</title>
+<meta name="theme-color" content="#0F6B5C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gastos">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Manrope:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+<style>html{padding-top:env(safe-area-inset-top,0px)} body{margin:0}</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <header class="top" id="topbar">
+    <div><h1>Gastos de Casa</h1><div class="sub" id="whoLine">Cargando…</div></div>
+    <button class="small" id="shareBtn" type="button">Enviar balance</button>
+  </header>
+  <div id="view"><div class="notice n-info">Cargando…</div></div>
+</div>
+<button class="fab primary hide" id="fab" type="button" aria-label="Agregar gasto">+</button>
+<nav class="tabs hide" id="tabs"><div class="in">
+  <button type="button" data-tab="resumen" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Resumen</button>
+  <button type="button" data-tab="gastos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 9h6M9 13h6"/></svg><span>Gastos<span id="newBadge"></span></span></button>
+  <button type="button" data-tab="tarjetas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="M2.5 10h19"/></svg>Tarjetas</button>
+  <button type="button" data-tab="fondos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10l8-6 8 6v10H4z"/><path d="M10 20v-6h4v6"/></svg>Fondos</button>
+</div></nav>
+<script type="module" src="app.js"></script>
+</body>
+</html>
