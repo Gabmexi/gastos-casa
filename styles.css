@@ -85,3 +85,4 @@ textarea{font:inherit;width:100%;min-height:180px;border-radius:10px;border:1px 
 .sep::before,.sep::after{content:"";flex:1;height:1px;background:var(--line)}
 .badge{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#fff;font-size:.68rem;line-height:18px;text-align:center;padding:0 5px;margin-left:2px}
 .hide{display:none!important}
+[hidden]{display:none!important}
