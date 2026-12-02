@@ -1,0 +1,6 @@
+# Respaldos con datos personales: nunca al repositorio
+*.json
+!manifest.webmanifest
+gastos-casa-respaldo-*
+respaldo-*
+.DS_Store

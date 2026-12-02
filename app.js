@@ -8,7 +8,30 @@ function persist(){
   catch(e){ toast('No se pudo guardar en el celular'); }
   sync();
 }
+// Limpia datos que vienen del celular o de un respaldo: tipos correctos y sin HTML en campos que se pintan sin escapar
+const txt = (v,max=200) => String(v==null?'':v).slice(0,max);
+const num = (v,min,max,def) => { const n=+v; return Number.isFinite(n)?Math.min(max,Math.max(min,n)):def; };
+const COLOR_OK = /^#[0-9a-fA-F]{3,8}$/;
+function sanear(d){
+  ['miembros','fondos','tarjetas','gastos','aportaciones','abonosT','cobros'].forEach(k=>{ if(!Array.isArray(d[k])) d[k]=[]; });
+  if(!d.estados || typeof d.estados!=='object' || Array.isArray(d.estados)) d.estados={};
+  d.miembros=d.miembros.filter(m=>m&&typeof m==='object'); d.fondos=d.fondos.filter(f=>f&&typeof f==='object');
+  d.tarjetas=d.tarjetas.filter(t=>t&&typeof t==='object'); d.gastos=d.gastos.filter(g=>g&&typeof g==='object');
+  d.miembros.forEach(m=>{ m.key=txt(m.key,60); m.nombre=txt(m.nombre,60); });
+  d.fondos.forEach(f=>{
+    f.key=txt(f.key,60); f.nombre=txt(f.nombre,80);
+    if(f.icono!=null) f.icono=txt(f.icono,8);
+    if(f.color!=null && !COLOR_OK.test(String(f.color))) delete f.color;
+    // Ícono de fondos creados antes de que el ícono se guardara en los datos
+    if(!f.icono){ const nm=f.nombre.trim().toLowerCase(); f.icono = ICONOS[f.key] || (d.miembros.some(m=>m.nombre.trim().toLowerCase()===nm)?'👤':''); if(!f.icono) delete f.icono; }
+  });
+  d.tarjetas.forEach(t=>{ t.id=txt(t.id,60); t.nombre=txt(t.nombre,80); t.diaCorte=num(t.diaCorte,1,31,1); t.diaPago=num(t.diaPago,1,31,1); });
+  d.gastos.forEach(g=>{ g.id=txt(g.id,60); g.concepto=txt(g.concepto,200); g.monto=num(g.monto,-1e9,1e9,0); g.msi=num(g.msi,1,48,1); if(g.cobradas!=null) g.cobradas=num(g.cobradas,0,48,0); });
+  if(typeof d.yo!=='string') d.yo=(d.miembros[0]||{}).key||'';
+  return d;
+}
 function sync(){
+  sanear(D);
   S.cfg={miembros:D.miembros,fondos:D.fondos}; S.yo=D.yo; S.tarjetas=D.tarjetas;
   S.gastos=D.gastos.filter(g=>g.fondo!=='personal');
   S.priv=D.gastos.filter(g=>g.fondo==='personal').map(g=>Object.assign({},g,{_priv:true}));
@@ -50,11 +73,11 @@ function cargos(g, t){
 const S = { cfg:null, tarjetas:[], gastos:[], aport:[], estados:{}, priv:[], yo:null, tab:'resumen', filtro:'todos', loaded:{gastos:true,cfg:true} };
 
 const DEFAULT_CFG = {
-  miembros:[{key:'gabriel',nombre:'Gabriel'},{key:'esposa',nombre:'Esposa'}],
+  miembros:[{key:'p1',nombre:'Yo'},{key:'p2',nombre:'Mi pareja'}],
   fondos:[
-    {key:'casa',nombre:'Gasto de casa',tipo:'bolsa',quincenal:{gabriel:0,esposa:0}},
-    {key:'ninos',nombre:'Niños',tipo:'bolsa',quincenal:{gabriel:0,esposa:0}},
-    {key:'basquet',nombre:'Básquetbol',tipo:'reparto',reparto:{gabriel:50,esposa:50}}
+    {key:'casa',nombre:'Gasto de casa',tipo:'bolsa',quincenal:{p1:0,p2:0}},
+    {key:'ninos',nombre:'Hijos',tipo:'bolsa',quincenal:{p1:0,p2:0}},
+    {key:'compartido',nombre:'Compartido',tipo:'reparto',reparto:{p1:50,p2:50}}
   ]
 };
 const cfg = () => S.cfg || DEFAULT_CFG;
@@ -111,10 +134,10 @@ function deudaMSI(g){
 }
 
 // ---------- íconos, colores y abonos ----------
-const ICONOS={casa:'🏠',ninos:'👧',basquet:'🏀',pasteles:'🎂',papa:'👴',compartido:'🤝',jesica:'👩',personal:'🔒'};
-const iconoFondo = k => { const f=fondo(k); return (f&&f.icono) || ICONOS[k] || '💰'; };
+const ICONOS=Object.assign(Object.create(null),{casa:'🏠',ninos:'👧',basquet:'🏀',pasteles:'🎂',papa:'👴',compartido:'🤝',personal:'🔒'});
+const iconoFondo = k => { const f=fondo(k); return esc((f&&f.icono) || ICONOS[k] || '💰'); };
 const PALETA=['#2A9D8F','#E9C46A','#E76F51','#5B7FDB','#9B5DE5','#F4A261','#43AA8B','#D65DB1','#8D99AE','#F94144'];
-const colorFondo = k => { if(k==='personal') return '#8D99AE'; const i=cfg().fondos.findIndex(f=>f.key===k); return (fondo(k).color)||PALETA[(i<0?9:i)%PALETA.length]; };
+const colorFondo = k => { if(k==='personal') return '#8D99AE'; const i=cfg().fondos.findIndex(f=>f.key===k); const c=fondo(k).color; return (c&&COLOR_OK.test(c)?c:null)||PALETA[(i<0?9:i)%PALETA.length]; };
 const PLASTICOS=[['#4B2A86','#8A4FD8'],['#0B5D51','#25A18E'],['#7A2E1C','#D9643A'],['#1F3B73','#4E7AD9'],['#3C3C3C','#7A7A7A'],['#7A5A00','#D4A017']];
 const plastico = t => { const i=Math.max(0,S.tarjetas.findIndex(x=>x.id===t.id)); const p=PLASTICOS[i%PLASTICOS.length]; return 'linear-gradient(135deg,'+p[0]+','+p[1]+')'; };
 const abonosDeEc = k => (D.abonosT||[]).filter(a=>a.key===k);
@@ -256,7 +279,7 @@ function vTarjetas(){
     const prox=ecsAll.find(e=>e.tarjeta.id===t.id && !ecPagado(e) && e.pago>=new Date(today.getFullYear(),today.getMonth(),today.getDate()-3));
     h+='<div class="plastic" style="background:'+plastico(t)+'" data-tarjeta-det="'+esc(t.id)+'" role="button" tabindex="0"><div class="pl-top"><span class="pl-n">'+esc(t.nombre)+'</span><span class="pl-chip"></span></div>'+
       '<div class="pl-mid"><span class="pl-l">Próximo pago</span><span class="pl-v">'+(prox?money(restanteEc(prox)):'$0.00')+'</span><span class="pl-l">'+(prox?fdl(prox.pago):'sin pagos')+'</span></div>'+
-      '<div class="pl-bot"><span>Corte '+t.diaCorte+' · Pago '+t.diaPago+'</span><span>Deuda '+money(deuda)+'</span></div></div>'+
+      '<div class="pl-bot"><span>Corte '+(+t.diaCorte)+' · Pago '+(+t.diaPago)+'</span><span>Deuda '+money(deuda)+'</span></div></div>'+
       '<div class="sub" style="margin-top:-12px">Hoy compras → corte '+fd(c)+' → pagas '+fd(p)+'</div>';
   });
   return h+'</section>';
@@ -287,7 +310,7 @@ function detalleTarjeta(id){
       (abonosDeEc(e.key).length?'<div class="sub">Abonos: '+abonosDeEc(e.key).map(a=>fd(a.fecha)+' '+money(a.monto)).join(' · ')+'</div>':'')+
       '<div class="chips" style="margin-top:8px">'+(pg?'':'<button type="button" class="small primary" data-abonar="'+esc(e.key)+'">Registrar pago</button>')+'<button type="button" class="small" data-pagar="'+esc(e.key)+'">'+(pagado(e)?'Desmarcar pagado':'Marcar pagado completo')+'</button></div></details>'; };
   openSheet('<div class="sec-head"><h2>Tarjeta</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
-    '<div class="plastic" style="background:'+plastico(t)+'"><div class="pl-top"><span class="pl-n">'+esc(t.nombre)+'</span><span class="pl-chip"></span></div><div class="pl-mid"><span class="pl-l">Deuda total</span><span class="pl-v">'+money(deuda)+'</span><span class="pl-l">de ella a meses: '+money(msiRest)+'</span></div><div class="pl-bot"><span>Titular '+esc(miembro(t.titular))+'</span><span>Corte '+t.diaCorte+' · Pago '+t.diaPago+'</span></div></div>'+
+    '<div class="plastic" style="background:'+plastico(t)+'"><div class="pl-top"><span class="pl-n">'+esc(t.nombre)+'</span><span class="pl-chip"></span></div><div class="pl-mid"><span class="pl-l">Deuda total</span><span class="pl-v">'+money(deuda)+'</span><span class="pl-l">de ella a meses: '+money(msiRest)+'</span></div><div class="pl-bot"><span>Titular '+esc(miembro(t.titular))+'</span><span>Corte '+(+t.diaCorte)+' · Pago '+(+t.diaPago)+'</span></div></div>'+
     '<h2 style="margin-top:6px">Por pagar</h2>'+(pend.length?pend.map(fila).join(''):'<div class="sub">Todo pagado 🎉</div>')+
     (hist.length?'<h2 style="margin-top:6px">Pagados</h2>'+hist.map(fila).join(''):'')+
     '<div class="chips" style="justify-content:flex-end"><button type="button" class="small" id="t-edit">Editar tarjeta</button></div>',
@@ -311,7 +334,7 @@ function detalleGasto(g){
     '<div class="big">'+money(g.monto)+'</div>'+
     '<div class="card"><div class="kv"><span>Fecha</span><span>'+fdl(g.fecha)+'</span></div>'+(g.lugar?'<div class="kv"><span>Lugar</span><span>'+esc(g.lugar)+'</span></div>':'')+
     '<div class="kv"><span>Fondo</span><span>'+esc(f.nombre)+'</span></div><div class="kv"><span>Pagó</span><span>'+esc(miembro(g.pago))+'</span></div>'+
-    '<div class="kv"><span>Con</span><span>'+(g.metodo==='tarjeta'?esc(t?t.nombre:'Tarjeta')+(+g.msi>1?' · '+g.msi+' MSI':''):g.metodo==='fondo'?'Dinero del fondo':'Su dinero')+'</span></div>'+
+    '<div class="kv"><span>Con</span><span>'+(g.metodo==='tarjeta'?esc(t?t.nombre:'Tarjeta')+(+g.msi>1?' · '+(+g.msi)+' MSI':''):g.metodo==='fondo'?'Dinero del fondo':'Su dinero')+'</span></div>'+
     (cs.length===1?'<div class="kv"><span>Corte / pago</span><span>'+fd(cs[0].corte)+' → '+fd(cs[0].pago)+'</span></div>':'')+'</div>';
   if(cs.length>1){ const hechas=+g.cobradas||0; h+='<h2>Mensualidades</h2><div class="card">'+cs.map((c,i)=>{ const pagTar=ecPagado({key:estKey(t.id,c.pago),total:Infinity})||c.pago<hoy(); return '<div class="kv sm"><span>'+c.k+'/'+c.n+' · '+fd(c.pago)+' '+(pagTar?'<span class="pill p-ok">Pagada</span>':'')+(g.fondo!=='personal'&&g.cobro!=='na'&&g.metodo!=='fondo'?(i<hechas||g.cobro==='cobrado'?' <span class="pill p-acc">Cobrada</span>':''):'')+'</span><span>'+money(c.monto)+'</span></div>'; }).join('')+'</div>'; }
   if(g.fondo==='personal') h+='<div class="notice n-info">🔒 Gasto personal: no entra al balance ni se comparte.</div>';
@@ -400,7 +423,7 @@ function render(){
 function filaGasto(g){
   const f=fondo(g.fondo), t=tarjeta(g.tarjeta);
   let met = g.metodo==='tarjeta' ? (t?esc(t.nombre):'Tarjeta') : g.metodo==='fondo' ? 'Dinero del fondo' : 'Su dinero';
-  if(+g.msi>1) met+=' · '+g.msi+' MSI';
+  if(+g.msi>1) met+=' · '+(+g.msi)+' MSI';
   let estado='';
   if(g.fondo==='personal') estado='<span class="pill p-priv">Privado</span>';
   else if(g.cobro==='pendiente' && g.metodo!=='fondo') estado='<span class="pill p-warn">Por cobrar</span>';
@@ -661,7 +684,7 @@ function aplicarRespaldo(txt){
   let obj; try{ obj=JSON.parse(String(txt).trim()); }catch(e){ return toast('Ese texto o archivo no es un respaldo válido'); }
   const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
   const n=d.gastos.length;
-  const aplicar=()=>{ D=Object.assign({aportaciones:[],estados:{}},d); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
+  const aplicar=()=>{ D=sanear(Object.assign({aportaciones:[],estados:{}},d)); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
   if(!D || !D.gastos.length) return aplicar();
   openSheet('<div class="sec-head"><h2>Restaurar respaldo</h2><button type="button" class="small" id="x">Cancelar</button></div><div class="notice n-warn">Esto reemplaza lo que hay en este celular ('+D.gastos.length+' gastos) por el respaldo del '+esc(obj.fecha?fdl(new Date(obj.fecha)):'archivo')+' ('+n+' gastos).</div><div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="ok">Reemplazar</button></div>',
     sh=>{ $('#x',sh).onclick=closeSheet; $('#ok',sh).onclick=aplicar; });
@@ -753,9 +776,14 @@ function bienvenida(){
   $('#fab').hidden=true; document.querySelector('nav.tabs').hidden=true; $('#shareBtn').hidden=true;
   $('#whoLine').textContent='Tus datos se guardan solo en este celular';
   view.innerHTML='<div class="section"><div class="card section"><h2>¿Ya tienes un respaldo?</h2><div class="sub">Elige el archivo .json de tu respaldo (de Descargas, Drive o Archivos) para cargar tus tarjetas y gastos.</div><div><button type="button" class="primary" id="w-r">Restaurar respaldo</button></div></div>'+
-    '<div class="card section"><h2>Empezar desde cero</h2><div class="sub">Con fondos de Casa, Niños y Básquetbol. Después agregas tus tarjetas.</div><div><button type="button" id="w-n">Empezar</button></div></div></div>';
+    '<div class="card section"><h2>Empezar desde cero</h2><div class="sub">Empiezas con fondos de Casa, Hijos y Compartido (puedes cambiarlos). Después agregas tus tarjetas.</div>'+
+    '<div class="grid2"><div class="field"><label for="w-yo">Tu nombre</label><input id="w-yo" maxlength="40" placeholder="Ej. Ana" autocomplete="given-name"></div><div class="field"><label for="w-otro">Con quién compartes gastos</label><input id="w-otro" maxlength="40" placeholder="Ej. Luis"></div></div>'+
+    '<div><button type="button" id="w-n">Empezar</button></div></div></div>';
   $('#w-r').onclick=pedirArchivo;
-  $('#w-n').onclick=()=>{ D={version:1,yo:'gabriel',miembros:DEFAULT_CFG.miembros,fondos:DEFAULT_CFG.fondos,tarjetas:[],gastos:[],aportaciones:[],estados:{},respaldo:0}; persist(); };
+  $('#w-n').onclick=()=>{
+    const c=JSON.parse(JSON.stringify(DEFAULT_CFG)); const yo=$('#w-yo').value.trim(), otro=$('#w-otro').value.trim();
+    if(yo) c.miembros[0].nombre=yo; if(otro) c.miembros[1].nombre=otro;
+    D={version:1,yo:'p1',miembros:c.miembros,fondos:c.fondos,tarjetas:[],gastos:[],aportaciones:[],estados:{},respaldo:0}; persist(); };
 }
 const _persist=persist;
 persist=function(){ $('#fab').hidden=false; document.querySelector('nav.tabs').hidden=false; $('#shareBtn').hidden=false; _persist(); };
