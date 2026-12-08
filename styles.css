@@ -139,3 +139,9 @@ details.ec summary .amt{font-weight:700;font-variant-numeric:tabular-nums}
 .kv.sm{font-size:.88rem;border-top:1px solid var(--line);padding:7px 0;cursor:pointer}
 .kv.sm span:first-child{min-width:0}
 @media (max-width:380px){.dgrid{grid-template-columns:1fr;justify-items:center}.kpis,.fgrid{grid-template-columns:1fr 1fr}}
+.install-banner{display:flex;align-items:flex-start;gap:12px;margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--accent-soft);border:1px solid var(--accent);color:var(--ink)}
+.install-banner img{border-radius:10px;flex:none}
+.install-banner .ib-txt{flex:1;min-width:0;font-size:.9rem}
+.install-banner .ib-txt strong{font-family:var(--f-display);font-size:1rem}
+.install-banner .ib-act{display:flex;align-items:center;gap:6px;flex:none}
+.install-banner .ib-x{border:0;background:none;padding:6px 8px;color:var(--muted)}
