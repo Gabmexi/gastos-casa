@@ -292,7 +292,7 @@ function vFondos(){
     h+='<div class="row" data-fondo-det="'+esc(f.key)+'" role="button" tabindex="0"><span class="ric" style="background:'+colorFondo(f.key)+'22">'+iconoFondo(f.key)+'</span><div class="main"><div class="t">'+esc(f.nombre)+'</div><div class="m">'+(f.tipo==='bolsa'?(f.sinSaldo?'Te reembolsa lo que pagas por él':'Bolsa')+(s.pend>0?' · te debe '+money(s.pend):''):'Reparto: '+cfg().miembros.map(m=>esc(m.nombre)+' '+((f.reparto||{})[m.key]||0)+'%').join(' · '))+'</div></div><div class="amt" style="color:'+(s&&s.libre<0?'var(--bad)':'var(--ink)')+'">'+(s?money(s.libre):'')+'</div></div>';
   });
   h+='</div><div class="sub">Toca un fondo para ver sus movimientos, depositar o cobrarle.</div></section>';
-  h+='<div class="card section" style="gap:8px"><h2>💾 Respaldo</h2><div class="sub">Tus datos se guardan solo en este celular. Respalda seguido y guarda el archivo en Drive.</div><div class="sub">'+(D.respaldo?'Último respaldo: '+fdl(new Date(D.respaldo)):'Aún no hay respaldo.')+'</div><div class="chips"><button type="button" class="small primary" id="bkSave">Respaldar</button><button type="button" class="small" id="bkLoad">Restaurar</button></div></div>';
+  h+='<div class="card section" style="gap:8px"><h2>💾 Respaldo</h2><div class="sub">Tus datos se guardan solo en este celular. Respalda seguido y guarda el archivo en Drive.</div><div class="sub">'+(D.respaldo?'Último respaldo: '+fdl(new Date(D.respaldo)):'Aún no hay respaldo.')+'</div><div class="chips"><button type="button" class="small primary" id="bkSave">Respaldar</button><button type="button" class="small" id="bkLoad">Restaurar</button><button type="button" class="small" id="bkImp">Importar gastos</button></div></div>';
   h+='<div class="card section" style="gap:8px"><h2>👥 Personas</h2>'+cfg().miembros.map(m=>'<div class="kv"><span>'+esc(m.nombre)+'</span><button type="button" class="small" data-edit-miembro="'+esc(m.key)+'">Renombrar</button></div>').join('')+'</div>';
   return h;
 }
@@ -468,6 +468,7 @@ function bindView(){
   const qb=$('#qBk',view); if(qb) qb.onclick=respaldar;
   const bk2=$('#bkSave',view); if(bk2) bk2.onclick=respaldar;
   const rs=$('#bkLoad',view); if(rs) rs.onclick=()=>pedirArchivo();
+  const im=$('#bkImp',view); if(im) im.onclick=()=>pedirImport();
   view.querySelectorAll('[data-filtro]').forEach(b=>b.onclick=()=>{S.filtro=b.dataset.filtro;render();});
   bindComunes(view);
   const at=$('#addTarjeta',view); if(at) at.onclick=()=>formTarjeta();
@@ -682,6 +683,7 @@ function respaldar(){
 }
 function aplicarRespaldo(txt){
   let obj; try{ obj=JSON.parse(String(txt).trim()); }catch(e){ return toast('Ese texto o archivo no es un respaldo válido'); }
+  if(obj&&obj.importar) return aplicarImport(obj);
   const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
   const n=d.gastos.length;
   const aplicar=()=>{ D=sanear(Object.assign({aportaciones:[],estados:{}},d)); D.respaldo=Date.now(); persist(); closeSheet(); toast('Datos restaurados: '+n+' gastos'); };
@@ -698,6 +700,51 @@ function pedirArchivo(){
     $('#rs-file',sh).onchange=e=>{ const f=e.target.files[0]; if(!f) return; const rd=new FileReader(); rd.onload=()=>aplicarRespaldo(rd.result); rd.onerror=()=>toast('No se pudo leer el archivo'); rd.readAsText(f); };
     $('#rs-go',sh).onclick=()=>aplicarRespaldo($('#rs-txt',sh).value);
   });
+}
+
+// ---------- importar gastos (de un texto que prepara Claude a partir de una foto) ----------
+// Formato: {"app":"gastos-casa","importar":{"tarjetas":[{nombre,diaCorte,diaPago}],"gastos":[{fecha,monto,concepto,lugar,fondo,tarjeta,msi,cobradas,quien}]}}
+// Suma a lo que ya hay: no borra nada y salta gastos repetidos (misma fecha, monto y concepto).
+function prepararImport(obj){
+  const imp=obj&&obj.importar; if(!imp||!Array.isArray(imp.gastos)) return null;
+  const low=v=>String(v==null?'':v).trim().toLowerCase();
+  const nuevasT=[], tarj=nombre=>{ const n=low(nombre); if(!n) return null;
+    let t=D.tarjetas.concat(nuevasT).find(x=>low(x.nombre)===n); if(t) return t;
+    const src=(Array.isArray(imp.tarjetas)?imp.tarjetas:[]).find(x=>low(x&&x.nombre)===n)||{};
+    t={id:nid(),nombre:txt(nombre,80),titular:D.yo,diaCorte:num(src.diaCorte,1,31,1),diaPago:num(src.diaPago,1,31,1)}; nuevasT.push(t); return t; };
+  const otro=(D.miembros.find(m=>m.key!==D.yo)||{}).key||D.yo;
+  const fondoKey=v=>{ const n=low(v); if(n==='personal') return 'personal'; const f=D.fondos.find(x=>low(x.key)===n||low(x.nombre)===n); if(f) return f.key;
+    return (D.fondos.find(x=>x.key==='compartido')||D.fondos[0]||{key:'personal'}).key; };
+  const existe=new Set(D.gastos.map(g=>g.fecha+'|'+r2(+g.monto)+'|'+low(g.concepto)));
+  const gastos=[]; let repetidos=0;
+  imp.gastos.forEach(x=>{ if(!x||typeof x!=='object') return;
+    const fecha=/^\d{4}-\d{2}-\d{2}$/.test(String(x.fecha))?String(x.fecha):'', monto=r2(num(x.monto,0,1e9,0)), concepto=txt(x.concepto,200).trim();
+    if(!fecha||!(monto>0)||!concepto) return;
+    const k=fecha+'|'+monto+'|'+low(concepto); if(existe.has(k)){ repetidos++; return; } existe.add(k);
+    const t=tarj(x.tarjeta), fk=fondoKey(x.fondo);
+    const g={id:nid(),fecha,monto,concepto,lugar:txt(x.lugar,200),fondo:fk,pago:low(x.quien)==='otro'?otro:D.yo,metodo:t?'tarjeta':'efectivo',tarjeta:t?t.id:'',
+      msi:t?num(x.msi,1,48,1):1,cobradas:num(x.cobradas,0,48,0),cobro:fk==='personal'?'na':'pendiente',creado:Date.now()};
+    gastos.push(g); });
+  return {gastos,nuevasT,repetidos};
+}
+function aplicarImport(obj){
+  const r=prepararImport(obj); if(!r) return toast('Ese texto no es una importación de gastos');
+  if(!r.gastos.length) return toast(r.repetidos?'Esos '+r.repetidos+' gastos ya estaban cargados':'No hay gastos para importar');
+  const tot=r2(r.gastos.reduce((s,g)=>s+g.monto,0));
+  openSheet('<div class="sec-head"><h2>Importar gastos</h2><button type="button" class="small" id="x">Cancelar</button></div>'+
+    '<div class="sub">Se agregan '+r.gastos.length+' gastos por '+money(tot)+'. No se borra nada de lo que ya tienes.'+(r.repetidos?' Se saltan '+r.repetidos+' que ya estaban.':'')+'</div>'+
+    (r.nuevasT.length?'<div class="notice">Tarjeta nueva: '+r.nuevasT.map(t=>esc(t.nombre)+' (corte '+t.diaCorte+', pago '+t.diaPago+')').join(', ')+'</div>':'')+
+    '<div class="list">'+r.gastos.map(g=>'<div class="row" style="display:flex;justify-content:space-between;gap:12px"><div><div>'+esc(g.concepto)+'</div><div class="sub">'+fd(g.fecha)+' · '+esc(fondo(g.fondo).nombre)+(g.msi>1?' · '+g.msi+' MSI':'')+'</div></div><div style="white-space:nowrap;font-weight:600">'+money(g.monto)+'</div></div>').join('')+'</div>'+
+    '<div class="chips" style="justify-content:flex-end"><button type="button" class="primary" id="ok">Agregar '+r.gastos.length+' gastos</button></div>',
+  sh=>{ $('#x',sh).onclick=closeSheet; $('#ok',sh).onclick=()=>{ D.tarjetas.push(...r.nuevasT); D.gastos.push(...r.gastos); persist(); closeSheet(); toast('Se agregaron '+r.gastos.length+' gastos'); }; });
+}
+function pedirImport(){
+  openSheet('<div class="sec-head"><h2>Importar gastos</h2><button type="button" class="small" id="x">Cerrar</button></div>'+
+    '<div class="sub">Pega el texto que te pasaron (por ejemplo, el que te da Claude a partir de la foto de un estado de cuenta). Se suman a tus gastos sin borrar nada.</div>'+
+    '<div class="field"><label for="im-txt">Texto para importar</label><textarea id="im-txt" placeholder="{&quot;app&quot;:&quot;gastos-casa&quot;,&quot;importar&quot;…"></textarea></div>'+
+    '<button type="button" class="primary" id="im-go" style="justify-content:center">Revisar e importar</button>',
+  sh=>{ $('#x',sh).onclick=closeSheet;
+    $('#im-go',sh).onclick=()=>{ let obj; try{ obj=JSON.parse($('#im-txt',sh).value.trim()); }catch(e){ return toast('Ese texto no es válido; cópialo completo'); } aplicarImport(obj); }; });
 }
 
 // ---------- enviar balance con selección ----------
