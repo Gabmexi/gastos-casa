@@ -494,7 +494,7 @@ function openSheet(html, onMount){
 }
 function closeSheet(){ if(sheetEl){ sheetEl.remove(); sheetEl=null; } }
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeSheet(); });
-function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2200); }
+function toast(msg){ try{ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); }catch(e){} const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),3500); }
 const optM = sel => cfg().miembros.map(m=>'<option value="'+esc(m.key)+'"'+(m.key===sel?' selected':'')+'>'+esc(m.nombre)+'</option>').join('');
 
 function formGasto(g){
@@ -681,8 +681,14 @@ function respaldar(){
     };
   });
 }
+// Lee JSON pegado desde WhatsApp, notas o chats: comillas tipográficas, espacios raros y texto alrededor
+function leerJSON(t){
+  t=String(t==null?'':t).replace(/[\u201C\u201D\u201E\u201F\u2033\uFF02]/g,'"').replace(/[\u2018\u2019\u201A\u201B\u2032]/g,"'").replace(/[\u00A0\u2007\u202F]/g,' ').replace(/[\u200B-\u200D\u2060\uFEFF]/g,'');
+  const a=t.indexOf('{'), b=t.lastIndexOf('}'); if(a<0||b<a) throw new Error('sin JSON');
+  return JSON.parse(t.slice(a,b+1));
+}
 function aplicarRespaldo(txt){
-  let obj; try{ obj=JSON.parse(String(txt).trim()); }catch(e){ return toast('Ese texto o archivo no es un respaldo válido'); }
+  let obj; try{ obj=leerJSON(txt); }catch(e){ return toast('Ese texto o archivo no es un respaldo válido'); }
   if(obj&&obj.importar) return aplicarImport(obj);
   const d=obj&&obj.datos; if(!d||!Array.isArray(d.gastos)||!Array.isArray(d.tarjetas)||!Array.isArray(d.fondos)) return toast('Ese archivo no es un respaldo de Gastos de Casa');
   const n=d.gastos.length;
@@ -744,7 +750,7 @@ function pedirImport(){
     '<div class="field"><label for="im-txt">Texto para importar</label><textarea id="im-txt" placeholder="{&quot;app&quot;:&quot;gastos-casa&quot;,&quot;importar&quot;…"></textarea></div>'+
     '<button type="button" class="primary" id="im-go" style="justify-content:center">Revisar e importar</button>',
   sh=>{ $('#x',sh).onclick=closeSheet;
-    $('#im-go',sh).onclick=()=>{ let obj; try{ obj=JSON.parse($('#im-txt',sh).value.trim()); }catch(e){ return toast('Ese texto no es válido; cópialo completo'); } aplicarImport(obj); }; });
+    $('#im-go',sh).onclick=()=>{ let obj; try{ obj=leerJSON($('#im-txt',sh).value); }catch(e){ return toast('Ese texto no es válido; cópialo completo'); } aplicarImport(obj); }; });
 }
 
 // ---------- enviar balance con selección ----------
